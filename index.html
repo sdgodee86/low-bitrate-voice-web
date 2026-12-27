@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self'; manifest-src 'self'">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#141517">
+<meta name="description" content="把說話壓到每秒 171 位元再還原的中文語音編解碼模型，在你的瀏覽器裡執行。">
+<meta name="apple-mobile-web-app-title" content="低碼率語音">
+<title>低碼率語音</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <header>
+    <h1>低碼率語音</h1>
+    <p>每秒 171 位元，約是一般通話的 1/140。聲音只在你的裝置上處理，不會上傳。</p>
+  </header>
+  <div class="status">
+    <p id="status" role="status">正在準備…</p>
+    <progress id="progress" max="1" value="0" aria-label="進度"></progress>
+    <button id="load" class="strong" hidden>下載模型（74 MB）</button>
+  </div>
+  <div id="cards">
+    <section id="voice-card">
+      <h2>我的音色</h2>
+      <p id="voice-text"></p>
+      <button id="enroll">登錄我的音色</button>
+    </section>
+    <section>
+      <h2>錄音試聽</h2>
+      <p id="result">最長 30 秒。錄完自動轉換，再比較兩段聲音。</p>
+      <button id="record" class="strong">開始錄音</button>
+      <div class="pair"><button id="play-original">播放原音</button><button id="play-model">播放模型</button></div>
+    </section>
+    <section>
+      <h2>邊講邊聽</h2>
+      <p id="live-text"></p>
+      <button id="live" class="strong">開始</button>
+      <button id="switch">改聽原音</button>
+      <label><input type="checkbox" id="echo"> 沒有耳機，開啟回音消除（聲音會比較差）</label>
+    </section>
+  </div>
+  <footer>
+    <p>研究用模型，只供非商業使用。請只用自己或已取得同意的聲音。</p>
+    <p><a href="https://github.com/sdgodee86/low-bitrate-voice-web">原始碼、說明與授權</a></p>
+  </footer>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>
