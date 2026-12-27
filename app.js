@@ -14,7 +14,7 @@ let onPart = () => {}, got = 0;
 class Peer {
   constructor(role) {
     this.role = role; this.waiting = new Map(); this.next = 0;
-    this.worker = new Worker("worker.js");
+    this.worker = new Worker("worker.js?v=2");
     this.worker.onerror = (event) => broken(event.message || "無法啟動背景運算");
     this.worker.onmessage = ({ data }) => {
       if (data.type === "reply") {
@@ -58,13 +58,17 @@ function explain(error) {
   }[error.name] ?? `發生錯誤：${error.message ?? error}`;
 }
 
+/** iPhone 收音後會停在通話模式，播放很小聲，所以要切換。其他瀏覽器沒有這個功能。 */
+function audioMode(type) { try { if (navigator.audioSession) navigator.audioSession.type = type; } catch { /* 舊版沒有這個模式 */ } }
+
 async function openMic(echo) {
   if (!navigator.mediaDevices?.getUserMedia) throw Error("這個瀏覽器不能使用麥克風");
+  audioMode("play-and-record");
   const context = new AudioContext({ sampleRate: RATE, latencyHint: "interactive" });   // 要在點擊當下建立
   let media;
   try {
     media = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: echo, noiseSuppression: false, autoGainControl: false } });
-    await context.audioWorklet.addModule("audio-worklet.js");
+    await context.audioWorklet.addModule("audio-worklet.js?v=2");
     const node = new AudioWorkletNode(context, "duplex", { channelCount: 1, channelCountMode: "explicit", outputChannelCount: [1] });
     context.createMediaStreamSource(media).connect(node);
     node.connect(context.destination);
@@ -137,8 +141,8 @@ async function record() {
     const own = voice ?? await sender.ask("voice", { audio }), peak = Math.max(1e-3, peakOf(audio));   // 音量依這段錄音
     onPart = (role, at) => meter((role === "sender" ? 0 : 0.5) + at / 2);
     const sent = await sender.ask("encode", { audio, peak });
-    const back = await receiver.ask("decode", { tokens: sent.tokens, vector: own.vector, peak, length: audio.length });
-    original = audio; model = back.audio;
+    const back = await receiver.ask("decode", { tokens: sent.tokens, vector: own.vector, length: audio.length });
+    original = await sender.ask("level", { audio }); model = back.audio;
     const count = Math.ceil(audio.length / 1920);
     $("result").textContent = `${(audio.length / RATE).toFixed(1)} 秒：原始 ${Math.round(audio.length * 2 / 1024)} KB → 傳送 ${Math.ceil(count * BITS / 8)} 位元組。\n每 80 毫秒運算 ${(sent.ms + back.ms).toFixed(0)} 毫秒。${voice ? "" : "\n還沒登錄音色，這次直接從這段錄音取音色。"}`;
     say("轉換好了，按播放比較。");
@@ -151,6 +155,7 @@ function play(which) {
   const same = player?.which === which;
   stopPlayer();
   if (!same) {
+    audioMode("playback");
     const audio = which === "original" ? original : model, context = new AudioContext();
     const buffer = context.createBuffer(1, audio.length, RATE), source = context.createBufferSource();
     buffer.copyToChannel(audio, 0); source.buffer = buffer; source.connect(context.destination);
@@ -172,7 +177,7 @@ async function toggleLive() {
     const mine = session = { ...mic, dropped: 0, stats: null, begin: performance.now() };
     const a = new MessageChannel(), b = new MessageChannel(), c = new MessageChannel();
     step.sender = step.receiver = 0;
-    await receiver.ask("receive", { input: b.port2, output: c.port1, vector: voice.vector, peak: voice.peak }, [b.port2, c.port1]);
+    await receiver.ask("receive", { input: b.port2, output: c.port1, vector: voice.vector }, [b.port2, c.port1]);
     await sender.ask("send", { input: a.port2, output: b.port1, peak: voice.peak }, [a.port2, b.port1]);
     mic.node.port.onmessage = ({ data }) => { if (data.type === "stats") mine.stats = data; };
     mic.node.port.postMessage({ type: "ports", capture: a.port1, playback: c.port2 }, [a.port1, c.port2]);
@@ -227,7 +232,7 @@ $("record").onclick = record;
 $("play-original").onclick = () => play("original");
 $("play-model").onclick = () => play("model");
 $("live").onclick = toggleLive;
-$("switch").onclick = () => { hearOriginal = !hearOriginal; session?.node.port.postMessage({ type: "listen", original: hearOriginal }); update(); };
+$("switch").onclick = () => { hearOriginal = !hearOriginal; session?.node.port.postMessage({ type: "listen", original: hearOriginal, gain: Math.min(20, 1.6 / voice.peak) }); update(); };
 document.addEventListener("visibilitychange", () => {             // 手機切到背景會停止收音，直接收乾淨
   if (!document.hidden || !matchMedia("(pointer: coarse)").matches) return;
   if (job === "live") stopLive("離開畫面，已停止。"); else if (job === "record" || job === "enroll") session?.finish(false);

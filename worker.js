@@ -4,6 +4,7 @@ importScripts("vendor/ort.wasm.min.js");
 const UNIT = 1920, LA = 2, DLA = 1, OFF = 1232, VOICE = 120000;  // 80 ms；前瞻 2＋1 個碼；聲碼器落後的取樣數；5 秒
 const LEVELS = [8, 8, 8, 5, 5];
 const CACHE = "low-bitrate-voice-1";                             // 模型改版時要換號碼
+const LOUD = 0.2;                                                 // 播放時說話段的目標音量（約 -14 dB）
 const FILES = { sender: ["spk", "enc"], receiver: ["dec", "voc"] };
 const models = {};
 let states, live = null;
@@ -99,6 +100,32 @@ async function voice(audio) {
   return { vector: out[spk.outputNames[0]].data.slice(), peak };
 }
 
+/** 太大聲的地方平滑壓住，不會破音。 */
+const soften = (v) => { const a = Math.abs(v); return a < 0.7 ? v : Math.sign(v) * (0.7 + 0.28 * Math.tanh((a - 0.7) / 0.28)); };
+const power = (block) => { let sum = 0; for (const v of block) sum += v * v; return sum / block.length; };
+
+/** 整段調到目標音量：只看有說話的部分。 */
+function level(audio) {
+  const all = [];
+  for (let i = 0; i + 480 <= audio.length; i += 480) all.push(power(audio.subarray(i, i + 480)));
+  const floor = Math.max(...all) * 0.01, loud = all.filter((v) => v > floor);
+  const gain = loud.length ? Math.min(200, LOUD / Math.sqrt(loud.reduce((a, b) => a + b, 0) / loud.length)) : 1;
+  return audio.map((v) => soften(v * gain));
+}
+
+/** 即時的音量調整：慢慢跟著說話的音量走，安靜時不動。 */
+class Leveler {
+  constructor() { this.gain = 1.3; this.mean = 0; }
+  push(block) {
+    const now = power(block), from = this.gain;
+    if (now > 0.0009) {                                          // 模型輸出約 -30 dB 以上才算說話
+      this.mean = this.mean ? this.mean + 0.08 * (now - this.mean) : 0.02;
+      this.gain = Math.max(0.7, Math.min(4, LOUD / Math.sqrt(this.mean)));
+    }
+    return block.map((v, i) => soften(v * (from + (this.gain - from) * i / block.length)));
+  }
+}
+
 const scale = (block, peak) => block.map((v) => Math.max(-1.5, Math.min(1.5, v / peak)));
 
 // ---- 整段轉換：與即時完全相同的逐塊算法 ----
@@ -114,14 +141,14 @@ async function encodeAll(audio, peak) {
   return { tokens, ms: (performance.now() - begin) / count };
 }
 
-async function decodeAll(tokens, vector, peak, length) {
+async function decodeAll(tokens, vector, length) {
   const decoder = new Decoder(vector), out = new Float32Array(length), begin = performance.now();
   for (let k = 0; k < tokens.length; k++) {
     const piece = await decoder.push(tokens[k]);
-    piece?.audio.forEach((v, i) => { const at = piece.start + i; if (at >= 0 && at < length) out[at] = Math.max(-1, Math.min(1, v * peak)); });
+    piece?.audio.forEach((v, i) => { const at = piece.start + i; if (at >= 0 && at < length) out[at] = v; });
     if (k % 5 === 0) postMessage({ type: "part", at: k / tokens.length });
   }
-  return { audio: out, ms: (performance.now() - begin) / tokens.length };
+  return { audio: level(out), ms: (performance.now() - begin) / tokens.length };
 }
 
 // ---- 即時 ----
@@ -156,8 +183,9 @@ function startSender({ input, output, peak }) {
   input.onmessage = ({ data }) => { queue.push(data); waiting += data.length; if (!busy) pump(); };
 }
 
-function startReceiver({ input, output, vector, peak }) {
+function startReceiver({ input, output, vector }) {
   const me = live = { ports: [input, output] };
+  const leveler = new Leveler();
   let decoder = null, epoch = -1, chain = Promise.resolve();
   input.onmessage = ({ data }) => {
     chain = chain.then(async () => {
@@ -166,7 +194,7 @@ function startReceiver({ input, output, vector, peak }) {
       const begin = performance.now(), piece = await decoder.push(data.token);
       if (live !== me) return;
       postMessage({ type: "step", ms: performance.now() - begin });
-      if (piece) output.postMessage({ start: data.base + piece.start, audio: piece.audio.map((v) => v * peak), epoch });
+      if (piece) output.postMessage({ start: data.base + piece.start, audio: leveler.push(piece.audio), epoch });
     }).catch(fail);
   };
 }
@@ -180,7 +208,8 @@ self.onmessage = async ({ data }) => {
     if (type === "init") await init(data.role);
     else if (type === "voice") result = await voice(data.audio);
     else if (type === "encode") result = await encodeAll(data.audio, data.peak);
-    else if (type === "decode") result = await decodeAll(data.tokens, data.vector, data.peak, data.length);
+    else if (type === "decode") result = await decodeAll(data.tokens, data.vector, data.length);
+    else if (type === "level") result = level(data.audio);
     else if (type === "send") startSender(data);
     else if (type === "receive") startReceiver(data);
     else if (type === "stop") stop();

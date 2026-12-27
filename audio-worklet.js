@@ -14,12 +14,13 @@ class Duplex extends AudioWorkletProcessor {
     this.fill = 0;
     this.delay = this.worst = this.arrivals = this.underruns = 0;
     this.starving = this.playOriginal = false;
+    this.gain = 1;                  // 聽原音時的放大倍數
     this.margin = Math.round(0.06 * sampleRate);
     this.port.onmessage = ({ data }) => {
       if (data.type === "ports") {
         this.capture = data.capture;
         data.playback.onmessage = (event) => this.receive(event.data);
-      } else if (data.type === "listen") this.playOriginal = data.original;
+      } else if (data.type === "listen") { this.playOriginal = data.original; this.gain = data.gain; }
     };
   }
 
@@ -58,6 +59,7 @@ class Duplex extends AudioWorkletProcessor {
         this.starving = false;
         const source = this.playOriginal ? this.original : this.decoded;
         for (let i = 0; i < count; i++) output[0][i] = source[(start + i) % SIZE];
+        if (this.playOriginal) for (let i = 0; i < count; i++) output[0][i] = Math.tanh(output[0][i] * this.gain);
       }
       for (let c = 1; c < output.length; c++) output[c].set(output[0]);
     }
