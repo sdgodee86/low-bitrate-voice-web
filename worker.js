@@ -73,9 +73,10 @@ class Talk {
   push(block) {
     const all = [];
     for (let i = 0; i < UNIT; i += 240) all.push(power(block.subarray(i, i + 240)));
-    this.lows.push([...all].sort((a, b) => a - b)[1]);
-    if (this.lows.length > 25) this.lows.shift();                 // 底噪＝近 2 秒最安靜的時候；麥克風剛開啟時的全零很快就會過去
-    const least = Math.max(0.01 / CREST ** 2, Math.min(...this.lows) * 5);     // 比平常說話小 20 dB，或接近底噪，就不算
+    const low = [...all].sort((a, b) => a - b)[1];
+    if (low > 0) this.lows.push(low);                             // 全零是麥克風剛開啟或暫停收音，不是底噪
+    if (this.lows.length > 25) this.lows.shift();                 // 底噪＝近 2 秒最安靜的時候
+    const least = Math.max(0.01 / CREST ** 2, this.lows.length ? Math.min(...this.lows) * 5 : 0);     // 比平常說話小 20 dB，或接近底噪，就不算
     this.recent.push(all.filter((v) => v > least).length);
     if (this.recent.length > 5) this.recent.shift();
     return this.recent.reduce((a, b) => a + b, 0) >= 4;

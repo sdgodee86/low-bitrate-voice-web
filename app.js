@@ -14,7 +14,7 @@ let onPart = () => {}, got = 0;
 class Peer {
   constructor(role) {
     this.role = role; this.waiting = new Map(); this.next = 0;
-    this.worker = new Worker("worker.js?v=3");
+    this.worker = new Worker("worker.js?v=4");
     this.worker.onerror = (event) => broken(event.message || "無法啟動背景運算");
     this.worker.onmessage = ({ data }) => {
       if (data.type === "reply") {
@@ -61,15 +61,15 @@ function explain(error) {
 /** iPhone 收音後會停在通話模式，播放很小聲，所以要切換。其他瀏覽器沒有這個功能。 */
 function audioMode(type) { try { if (navigator.audioSession) navigator.audioSession.type = type; } catch { /* 舊版沒有這個模式 */ } }
 
-async function openMic(echo) {
+async function openMic() {
   if (!navigator.mediaDevices?.getUserMedia) throw Error("這個瀏覽器不能使用麥克風");
   audioMode("play-and-record");
   const context = new AudioContext({ sampleRate: RATE, latencyHint: "interactive" });   // 要在點擊當下建立
   let media;
   try {
     if (context.sampleRate !== RATE) throw new DOMException("", "NotSupportedError");
-    media = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: echo, noiseSuppression: false, autoGainControl: false } });
-    await context.audioWorklet.addModule("audio-worklet.js?v=3");
+    media = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+    await context.audioWorklet.addModule("audio-worklet.js?v=4");
     const node = new AudioWorkletNode(context, "duplex", { channelCount: 1, channelCountMode: "explicit", outputChannelCount: [1] });
     context.createMediaStreamSource(media).connect(node);
     node.connect(context.destination);
@@ -86,7 +86,7 @@ const peakOf = (audio) => audio.reduce((a, v) => Math.max(a, Math.abs(v)), 0);
 async function capture(kind, seconds, hint) {
   stopPlayer(); job = "work"; say("開啟麥克風…"); meter(0); update();
   let mic;
-  try { mic = await openMic(false); } catch (error) { job = "idle"; say(explain(error)); update(); return null; }
+  try { mic = await openMic(); } catch (error) { job = "idle"; say(explain(error)); update(); return null; }
   job = kind; say(hint); update();
   const audio = await new Promise((resolve) => {
     const all = new Float32Array(seconds * RATE);
@@ -174,16 +174,16 @@ async function toggleLive() {
   stopPlayer(); job = "work"; hearOriginal = false; say("開啟麥克風…"); update();
   let mic;
   try {
-    mic = await openMic($("echo").checked);
-    const mine = session = { ...mic, dropped: 0, stats: null, begin: performance.now() };
+    mic = await openMic();
+    const mine = session = { ...mic, dropped: 0, stats: null, turns: !$("phones").checked, begin: performance.now() };
     const a = new MessageChannel(), b = new MessageChannel(), c = new MessageChannel();
     step.sender = step.receiver = 0;
     await receiver.ask("receive", { input: b.port2, output: c.port1, vector: voice.vector }, [b.port2, c.port1]);
     await sender.ask("send", { input: a.port2, output: b.port1, peak: voice.peak }, [a.port2, b.port1]);
     mic.node.port.onmessage = ({ data }) => { if (data.type === "stats") mine.stats = data; };
-    mic.node.port.postMessage({ type: "ports", capture: a.port1, playback: c.port2 }, [a.port1, c.port2]);
+    mic.node.port.postMessage({ type: "ports", turns: mine.turns, capture: a.port1, playback: c.port2 }, [a.port1, c.port2]);
     mic.media.getAudioTracks()[0].onended = () => { if (session === mine) stopLive("麥克風已中斷。"); };
-    job = "live"; say("說話吧，會聽到模型的聲音。");
+    job = "live"; say(mine.turns ? "說一句話，停一下就會播出來。" : "說話吧，會聽到模型的聲音。");
     timer = setInterval(refresh, 500);
     navigator.wakeLock?.request("screen").then((l) => { if (session === mine) lock = l; else l.release(); }).catch(() => {});
   } catch (error) {
@@ -197,9 +197,10 @@ async function toggleLive() {
 function refresh() {
   const s = session?.stats;
   if (!s || job !== "live") return;
-  const { context, dropped } = session, device = Math.round(((context.baseLatency || 0) + (context.outputLatency || 0)) * 1000), cost = step.sender + step.receiver;
+  const { context, dropped, turns } = session, device = Math.round(((context.baseLatency || 0) + (context.outputLatency || 0)) * 1000), cost = step.sender + step.receiver;
   meter(Math.max(step.sender, step.receiver) / 80);
-  $("live-text").textContent = `延遲約 ${Math.round(s.delay / RATE * 1000) + device} 毫秒（模型 ${Math.round(s.delay / RATE * 1000)}＋播放 ${device}，不含麥克風）\n每 80 毫秒運算 ${cost.toFixed(0)} 毫秒\n斷音 ${s.underruns} 次，已進行 ${Math.round(s.now / RATE)} 秒${dropped ? `\n運算跟不上，重來 ${dropped} 次` : ""}`;
+  if (turns) say(s.state === "play" ? "播放中，這時不收音…" : s.talking ? "聽到你在說話…" : "說一句話，停一下就會播出來。");
+  $("live-text").textContent = (turns ? "" : `延遲約 ${Math.round(s.delay / RATE * 1000) + device} 毫秒（模型 ${Math.round(s.delay / RATE * 1000)}＋播放 ${device}，不含麥克風）\n`) + `每 80 毫秒運算 ${cost.toFixed(0)} 毫秒\n${turns ? "" : `斷音 ${s.underruns} 次，`}已進行 ${Math.round(s.now / RATE)} 秒${dropped ? `\n運算跟不上，重來 ${dropped} 次` : ""}`;
 }
 
 function stopLive(text) {
@@ -222,9 +223,9 @@ function update() {
   on("play-model", idle && model, player?.which === "model" ? "停止" : "播放模型");
   on("live", (idle && voice) || job === "live", job === "live" ? "停止" : "開始");
   on("switch", job === "live", hearOriginal ? "改聽模型" : "改聽原音");
-  $("echo").disabled = job === "live";
+  $("phones").disabled = job === "live";
   $("voice-text").textContent = voice ? "已登錄。錄音試聽與邊講邊聽都會用這個音色。" : "還沒登錄。照平常音量說 6 秒話，模型才知道要用誰的聲音說。";
-  if (job !== "live") $("live-text").textContent = voice ? "請戴耳機，否則會有回音。約 0.5 秒後會聽到自己。" : "請先登錄音色。";
+  if (job !== "live") $("live-text").textContent = voice ? "說一句話，停一下就會播出模型的聲音。戴耳機可以改成即時，約 0.5 秒後聽到自己。" : "請先登錄音色。";
 }
 
 $("load").onclick = load;
