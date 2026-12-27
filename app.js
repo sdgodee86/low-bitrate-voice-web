@@ -14,7 +14,7 @@ let onPart = () => {}, got = 0;
 class Peer {
   constructor(role) {
     this.role = role; this.waiting = new Map(); this.next = 0;
-    this.worker = new Worker("worker.js?v=2");
+    this.worker = new Worker("worker.js?v=3");
     this.worker.onerror = (event) => broken(event.message || "無法啟動背景運算");
     this.worker.onmessage = ({ data }) => {
       if (data.type === "reply") {
@@ -67,8 +67,9 @@ async function openMic(echo) {
   const context = new AudioContext({ sampleRate: RATE, latencyHint: "interactive" });   // 要在點擊當下建立
   let media;
   try {
+    if (context.sampleRate !== RATE) throw new DOMException("", "NotSupportedError");
     media = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: echo, noiseSuppression: false, autoGainControl: false } });
-    await context.audioWorklet.addModule("audio-worklet.js?v=2");
+    await context.audioWorklet.addModule("audio-worklet.js?v=3");
     const node = new AudioWorkletNode(context, "duplex", { channelCount: 1, channelCountMode: "explicit", outputChannelCount: [1] });
     context.createMediaStreamSource(media).connect(node);
     node.connect(context.destination);
@@ -117,13 +118,13 @@ async function enroll() {
   if (!audio) return;
   await work("計算音色中…", async () => {
     voice = await sender.ask("voice", { audio });
-    localStorage.setItem("voice", JSON.stringify({ vector: [...voice.vector], peak: voice.peak }));
-    say("音色登錄好了。");
+    localStorage.setItem("voice-3", JSON.stringify({ vector: [...voice.vector], peak: voice.peak }));
+    say(voice.clear < 15 ? "音色登錄好了，但周圍有點吵，效果會比較差。建議換安靜的地方、靠近一點重新登錄。" : "音色登錄好了。");
   });
 }
 
 function savedVoice() {
-  try { const v = JSON.parse(localStorage.getItem("voice")); return v?.vector?.length === 128 ? { vector: new Float32Array(v.vector), peak: v.peak } : null; } catch { return null; }
+  try { const v = JSON.parse(localStorage.getItem("voice-3")); return v?.vector?.length === 128 ? { vector: new Float32Array(v.vector), peak: v.peak } : null; } catch { return null; }
 }
 
 async function work(text, action) {
@@ -138,14 +139,14 @@ async function record() {
   const audio = await capture("record", LONGEST, "錄音中");
   if (!audio) return;
   await work("轉換中…", async () => {
-    const own = voice ?? await sender.ask("voice", { audio }), peak = Math.max(1e-3, peakOf(audio));   // 音量依這段錄音
+    const own = voice ?? await sender.ask("voice", { audio }), { peak, clear } = await sender.ask("loudness", { audio });   // 音量依這段錄音
     onPart = (role, at) => meter((role === "sender" ? 0 : 0.5) + at / 2);
     const sent = await sender.ask("encode", { audio, peak });
     const back = await receiver.ask("decode", { tokens: sent.tokens, vector: own.vector, length: audio.length });
     original = await sender.ask("level", { audio }); model = back.audio;
     const count = Math.ceil(audio.length / 1920);
     $("result").textContent = `${(audio.length / RATE).toFixed(1)} 秒：原始 ${Math.round(audio.length * 2 / 1024)} KB → 傳送 ${Math.ceil(count * BITS / 8)} 位元組。\n每 80 毫秒運算 ${(sent.ms + back.ms).toFixed(0)} 毫秒。${voice ? "" : "\n還沒登錄音色，這次直接從這段錄音取音色。"}`;
-    say("轉換好了，按播放比較。");
+    say(clear < 15 ? "轉換好了。這段錄音雜音偏大，字音容易跑掉，靠近一點說會比較好。" : "轉換好了，按播放比較。");
   });
 }
 

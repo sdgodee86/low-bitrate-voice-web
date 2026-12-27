@@ -5,6 +5,8 @@ const UNIT = 1920, LA = 2, DLA = 1, OFF = 1232, VOICE = 120000;  // 80 ms；前�
 const LEVELS = [8, 8, 8, 5, 5];
 const CACHE = "low-bitrate-voice-1";                             // 模型改版時要換號碼
 const LOUD = 0.2;                                                 // 播放時說話段的目標音量（約 -14 dB）
+const SILENT = 6516;                                              // 靜音碼：沒有人說話時送這個，收話端就不出聲
+const CREST = 5.5;                                                // 語音的峰值約為均方根的幾倍
 const FILES = { sender: ["spk", "enc"], receiver: ["dec", "voc"] };
 const models = {};
 let states, live = null;
@@ -65,13 +67,29 @@ class Step {
   }
 }
 
+/** 有沒有人說話。模型沒學過環境聲，不擋掉的話會把底噪也變成怪聲音。用編碼器本來就有的前瞻，不增加延遲。 */
+class Talk {
+  constructor() { this.lows = []; this.recent = []; }
+  push(block) {
+    const all = [];
+    for (let i = 0; i < UNIT; i += 240) all.push(power(block.subarray(i, i + 240)));
+    this.lows.push([...all].sort((a, b) => a - b)[1]);
+    if (this.lows.length > 25) this.lows.shift();                 // 底噪＝近 2 秒最安靜的時候；麥克風剛開啟時的全零很快就會過去
+    const least = Math.max(0.01 / CREST ** 2, Math.min(...this.lows) * 5);     // 比平常說話小 20 dB，或接近底噪，就不算
+    this.recent.push(all.filter((v) => v > least).length);
+    if (this.recent.length > 5) this.recent.shift();
+    return this.recent.reduce((a, b) => a + b, 0) >= 4;
+  }
+}
+
 class Encoder {
-  constructor() { this.step = new Step("enc"); this.count = 0; }
-  /** 80 ms 聲音 → 一個整數；前兩次沒有輸出。 */
+  constructor() { this.step = new Step("enc"); this.talk = new Talk(); this.count = 0; }
+  /** 80 ms 聲音（已調過音量）→ 一個整數；前兩次沒有輸出。 */
   async push(block) {
-    const k = this.count++;
+    const k = this.count++, talking = this.talk.push(block);
     const [code] = await this.step.run(tensor(block, [1, UNIT]), tensor(new Float32Array([k]), [1]));
     if (k < LA) return null;
+    if (!talking) return SILENT;
     let token = 0;
     for (let i = 4; i >= 0; i--) { const half = LEVELS[i] >> 1; token = token * LEVELS[i] + Math.round(code.data[i] * half + half); }
     return token;
@@ -79,25 +97,34 @@ class Encoder {
 }
 
 class Decoder {
-  constructor(voice) { this.voice = tensor(voice, [1, 128]); this.dec = new Step("dec"); this.voc = new Step("voc"); this.count = 0; }
+  constructor(voice) { this.voice = tensor(voice, [1, 128]); this.dec = new Step("dec"); this.voc = new Step("voc"); this.count = 0; this.quiet = false; this.gain = 1; }
   /** 一個整數 → 80 ms 聲音；第一次沒有輸出。start 是第一點對應的收音位置。 */
   async push(token) {
-    const k = this.count++, code = new Float32Array(5);
+    const k = this.count++, code = new Float32Array(5), quiet = token === SILENT, from = this.gain;
+    this.gain = quiet && this.quiet ? 0 : 1; this.quiet = quiet;  // 連續兩個靜音碼才淡出，字頭字尾不會被切掉
     for (let i = 0; i < 5; i++) { const half = LEVELS[i] >> 1; code[i] = (token % LEVELS[i] - half) / half; token = Math.floor(token / LEVELS[i]); }
     const [mel, pitch] = await this.dec.run(tensor(code, [1, 1, 5]), this.voice, tensor(new Float32Array([k]), [1]));
     if (k < DLA) return null;
     const [audio] = await this.voc.run(mel, pitch);
-    return { start: (k - DLA) * UNIT - OFF, audio: audio.data.slice() };
+    return { start: (k - DLA) * UNIT - OFF, audio: audio.data.map((v, i) => v * (from + (this.gain - from) * i / UNIT)) };
   }
 }
 
+/** 說話的音量與範圍。只看說話的部分，所以碰到手機的一聲不會讓人聲變得太小。clear：說話比底噪大幾 dB。 */
+function loudness(audio) {
+  const all = [];
+  for (let i = 0; i + 480 <= audio.length; i += 480) all.push(power(audio.subarray(i, i + 480)));
+  const sorted = [...all].sort((a, b) => a - b), at = (q) => sorted[Math.floor(q * (sorted.length - 1))], floor = at(0.95) * 0.03;
+  const loud = all.filter((v) => v > floor), mean = loud.reduce((a, b) => a + b, 0) / Math.max(1, loud.length);
+  const first = all.findIndex((v) => v > floor), last = all.findLastIndex((v) => v > floor);
+  return { peak: Math.max(1e-3, Math.sqrt(mean) * CREST), from: Math.max(0, first - 5) * 480, to: first < 0 ? audio.length : (last + 6) * 480, clear: 10 * Math.log10(mean / (at(0.05) + 1e-10)) };
+}
+
 async function voice(audio) {
-  let peak = 1e-3;
-  for (const v of audio) peak = Math.max(peak, Math.abs(v));
-  const w = new Float32Array(VOICE);
-  for (let i = 0; i < VOICE; i++) w[i] = audio[i % audio.length] / peak;
+  const { peak, from, to, clear } = loudness(audio), part = scale(audio.subarray(from, to), peak), w = new Float32Array(VOICE);
+  for (let i = 0; i < VOICE; i++) w[i] = part[i % part.length];
   const { spk } = models, out = await spk.run({ [spk.inputNames[0]]: tensor(w, [1, VOICE]) });
-  return { vector: out[spk.outputNames[0]].data.slice(), peak };
+  return { vector: out[spk.outputNames[0]].data.slice(), peak, clear };
 }
 
 /** 太大聲的地方平滑壓住，不會破音。 */
@@ -209,6 +236,7 @@ self.onmessage = async ({ data }) => {
     else if (type === "voice") result = await voice(data.audio);
     else if (type === "encode") result = await encodeAll(data.audio, data.peak);
     else if (type === "decode") result = await decodeAll(data.tokens, data.vector, data.length);
+    else if (type === "loudness") result = loudness(data.audio);
     else if (type === "level") result = level(data.audio);
     else if (type === "send") startSender(data);
     else if (type === "receive") startReceiver(data);
